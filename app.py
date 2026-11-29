@@ -1,35 +1,9 @@
-import re
 import anthropic
 import streamlit as st
 
+from retrieval import chunks, find_relevant_llm as find_relevant
+
 client = anthropic.Anthropic()
-
-# ---------- Retrieval (same idea as rag.py) ----------
-with open("knowledge.txt", "r", encoding="utf-8") as f:
-    text = f.read()
-
-chunks = [c.strip() for c in text.split("\n\n") if c.strip()]
-
-STOP_WORDS = {
-    "the", "a", "an", "is", "are", "do", "does", "i", "you", "we", "to", "of",
-    "and", "or", "for", "in", "on", "at", "my", "can", "how", "what", "when",
-    "it", "be", "with", "if", "that", "this", "your", "our", "any",
-}
-
-
-def words(s):
-    found = re.findall(r"[a-z0-9]+", s.lower())
-    return {w.rstrip("s") for w in found if w not in STOP_WORDS}
-
-
-def find_relevant(question, top_n=3):
-    question_words = words(question)
-    scored = []
-    for i, chunk in enumerate(chunks):
-        scored.append((len(question_words & words(chunk)), i))
-    scored.sort(reverse=True)
-    return [i for score, i in scored[:top_n] if score > 0]
-
 
 SYSTEM_PROMPT = (
     "You are a friendly customer support assistant. Answer using ONLY the "
@@ -69,22 +43,24 @@ if question:
     with st.chat_message("user"):
         st.write(question)
 
-    ids = find_relevant(question)
-    sources = [(i + 1, chunks[i]) for i in ids]
+    with st.spinner("Thinking..."):
+        ids = find_relevant(question)
+        sources = [(i + 1, chunks[i]) for i in ids]
 
-    if not ids:
-        answer = "Sorry, I couldn't find anything about that in our documents."
-    else:
-        context = "\n\n".join(f"[Source {i + 1}]\n{chunks[i]}" for i in ids)
-        prompt = f"Excerpts:\n\n{context}\n\nQuestion: {question}"
-        with st.spinner("Thinking..."):
+        if not ids:
+            answer = "Sorry, I couldn't find anything about that in our documents."
+        else:
+            context = "\n\n".join(
+                f"[Source {i + 1}]\n{chunks[i]}" for i in ids)
+            prompt = f"Excerpts:\n\n{context}\n\nQuestion: {question}"
             response = client.messages.create(
                 model="claude-sonnet-5-5",
                 max_tokens=1500,
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": prompt}],
             )
-        answer = "".join(b.text for b in response.content if b.type == "text")
+            answer = "".join(
+                b.text for b in response.content if b.type == "text")
 
     with st.chat_message("assistant"):
         st.write(answer)
