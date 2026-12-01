@@ -1,7 +1,9 @@
 import json
+import re
+
 import anthropic
 
-import re
+client = anthropic.Anthropic()
 
 with open("knowledge.txt", "r", encoding="utf-8") as f:
     text = f.read()
@@ -29,7 +31,19 @@ def find_relevant(question, top_n=3):
     return [i for score, i in scored[:top_n] if score > 0]
 
 
-client = anthropic.Anthropic()
+def parse_numbers(raw):
+    """Pull the list of excerpt numbers out of Claude's reply, tolerating extra text."""
+    # If there's a fenced block, prefer the list inside it
+    fenced = re.findall(r"```(?:json)?\s*(\[.*?\])\s*```", raw, re.DOTALL)
+    candidates = fenced if fenced else re.findall(r"\[[\d,\s]*\]", raw)
+    for candidate in reversed(candidates):
+        try:
+            numbers = json.loads(candidate)
+            if isinstance(numbers, list):
+                return numbers
+        except json.JSONDecodeError:
+            continue
+    return None
 
 
 def find_relevant_llm(question, top_n=3):
@@ -43,19 +57,19 @@ Question: {question}
 
 Return ONLY a JSON list of the excerpt numbers that contain information needed
 to answer the question, most relevant first, at most {top_n}. Return [] if none
-of the excerpts help."""
+of the excerpts help. Your entire reply must be the JSON list and nothing else:
+no explanation, no code fences."""
 
-    response = client.messages.create(
-        model="claude-sonnet-5-5",
-        max_tokens=1000,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    text = "".join(b.text for b in response.content if b.type == "text")
-    text = text.strip().removeprefix("```json").removeprefix(
-        "```").removesuffix("```").strip()
-    try:
-        numbers = json.loads(text)
-    except json.JSONDecodeError:
-        return []
-    # convert to 0-based positions, ignoring anything invalid
-    return [n - 1 for n in numbers if isinstance(n, int) and 1 <= n <= len(chunks)]
+    for attempt in range(2):
+        response = client.messages.create(
+            model="claude-sonnet-5-5",
+            max_tokens=1000,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        raw = "".join(b.text for b in response.content if b.type == "text")
+        numbers = parse_numbers(raw)
+        if numbers is not None:
+            return [n - 1 for n in numbers if isinstance(n, int) and 1 <= n <= len(chunks)]
+        print(
+            f"  [retrieval warning (attempt {attempt + 1}): could not find a list in: {raw!r}]")
+    return []
